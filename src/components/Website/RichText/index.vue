@@ -1,6 +1,6 @@
 <template>
   <div style="border: 1px solid #ccc;height: 100%;" class="rich-text-mn">
-    <Toolbar :editor="editorRef" :default-config="toolbarConfig" style="border-bottom: 1px solid #ccc;" />
+    <Toolbar :editor="editorRef" :default-config="mergedToolbarConfig" style="border-bottom: 1px solid #ccc;" />
     <Editor v-model="valueHtml" :default-config="editorConfig"
       :style="{ 'height': `${height}px`, 'overflow-y': 'hidden' }" @on-created="handleCreated" @on-change="handleChange"
       @on-destroyed="handleDestroyed" @on-focus="handleFocus" @on-blur="handleBlur" @custom-alert="customAlert"
@@ -82,7 +82,8 @@ watch(
 
 onMounted(() => { })
 
-props.toolbarConfig.excludeKeys = [
+// 默认隐藏的工具栏菜单
+const DEFAULT_EXCLUDE_KEYS = [
   'insertLink',
   'insertVideo',
   'todo',
@@ -90,77 +91,28 @@ props.toolbarConfig.excludeKeys = [
   'fullScreen'
 ]
 
+/**
+ * 合并默认排除项与外部传入的工具栏配置，避免直接修改 props 上的对象
+ * @type {ComputedRef<Object>}
+ */
+const mergedToolbarConfig = computed(() => ({
+  ...props.toolbarConfig,
+  excludeKeys: [...DEFAULT_EXCLUDE_KEYS, ...(props.toolbarConfig?.excludeKeys || [])]
+}))
+
 const editorConfig = {
   placeholder: '请输入内容...',
   MENU_CONF: {
+    // 表格：新插入的表格默认铺满容器宽度，导出时保留 auto 宽度，避免把像素列宽固化进 HTML
+    insertTable: {
+      tableFullWidth: { selected: true },
+      widthExportMode: 'adaptive'
+    },
     uploadImage: {
-      fieldName: 'file',
-      // 跨域是否传递 cookie ，默认为 false
-      withCredentials: true,
       // 小于该值就插入 base64 格式（而不上传），默认为 0
       base64LimitSize: 5 * 1024,
-      // 单个文件的最大体积限制，默认为 2M
-      maxFileSize: 10 * 1024 * 1024, // 5M
-      // 最多可上传几个文件，默认为 100
-      maxNumberOfFiles: 20,
-
       // 选择文件时的类型限制，默认为 ['image/*'] 。如不想限制，则设置为 []
       allowedFileTypes: [],
-
-      // 将 meta 拼接到 url 参数中，默认 false
-      metaWithUrl: false,
-
-      // 自定义增加 http  header
-      headers: { Authorization: "Bearer " + getToken() },
-      // 超时时间，默认为 10 秒
-      timeout: 5 * 1000, // 5 秒
-      // 上传之前触发
-      onBeforeUpload(file) {
-        // file 选中的文件，格式如 { key: file }
-        let fileObj = Object.values(file)[0].data
-        const isJPG = fileObj.type == 'image/jpg' || fileObj.type == 'image/jpeg' || fileObj.type == 'image/png'
-        if (!isJPG) {
-          ElMessage.warn('图片只能是 JPG、GIF、PNG 格式!')
-        }
-        // 判断图片宽高
-        // 定义 filereader对象
-
-        // 判断图片大小
-        let isLt = fileObj.size / 1024 / 1024 < 5 // 判断是否小于5M
-        if (!isLt) {
-          ElMessage.warn('图片大小不能超过5M! 请重新上传')
-        }
-        console.log(file, 'before')
-        console.log('isJPG, isSize, sisLt', isJPG, isLt)
-        if (!isJPG) {
-          return {}
-        } else if (!isLt) {
-          return {}
-        } else {
-          return file
-        }
-        // 可以 return
-        // 1. return file 或者 new 一个 file ，接下来将上传
-        // 2. return false ，不上传这个 file
-      },
-      // 上传进度的回调函数
-      onProgress(progress) {
-        // progress 是 0-100 的数字
-        console.log('progress', progress)
-      },
-      // 单个文件上传成功之后
-      onSuccess(file, res) {
-        console.log(`${file.name} 上传成功`, res)
-      },
-      // 自定义插入图片
-      // customInsert(res, insertFn) {
-      //   console.log(112, res);
-
-      // },
-      // 单个文件上传失败
-      // onFailed(file, res) {
-      //     console.log(`${file.name} 上传失败`, res)
-      // },
       // 上传错误，或者触发 timeout 超时
       onError(file, err, res) {
         console.log(`${file.name} 上传出错`, err, res)
@@ -259,8 +211,20 @@ const editorConfig = {
   }
 }
 
-// 自定义上传图片函数
+// 自定义上传图片函数（6.x 使用 customUpload 时不会触发 onBeforeUpload，类型与大小校验放在这里）
 editorConfig.MENU_CONF.uploadImage.customUpload = async (file, insertFn) => {
+  // 仅支持 jpg / jpeg / png
+  const allowedTypes = ['image/jpg', 'image/jpeg', 'image/png'];
+  if (!allowedTypes.includes(file.type)) {
+    ElMessage.warning('图片只能是 JPG、GIF、PNG 格式!');
+    return;
+  }
+  // 图片大小不能超过 5M
+  if (file.size / 1024 / 1024 >= 5) {
+    ElMessage.warning('图片大小不能超过5M! 请重新上传');
+    return;
+  }
+
   // 创建FormData对象，用于存储要上传的文件
   const formData = new FormData();
   formData.append('file', file);
@@ -278,11 +242,11 @@ editorConfig.MENU_CONF.uploadImage.customUpload = async (file, insertFn) => {
       const url = obsHost + response.data?.data?.url; // 上传成功后返回的图片URL
       insertFn(url, '', ''); // 插入图片到编辑器中
     } else {
-      // 处理上传失败的情况
+      ElMessage.error('图片上传失败');
       console.error('Upload failed:', response);
     }
   } catch (error) {
-    // 处理请求错误
+    ElMessage.error('图片上传失败');
     console.error('Error uploading file:', error);
   }
 };
@@ -302,11 +266,6 @@ const handleCreated = (editor) => {
     editor.disable()
   } else {
     editor.enable()
-  }
-
-  // 编辑器创建完成后，如果有初始内容则设置
-  if (props.modelValue) {
-    editor.setHtml(props.modelValue)
   }
 
   // 绑定图片点击预览：使用官方 API 获取可编辑容器并代理 <img> 点击
@@ -381,8 +340,10 @@ function previewImage(url) {
 </script>
 
 <style scoped>
-#editor {
+/* 约束宽度：作为 flex 子项时不因内部宽表格/图片撑开表单，超出部分交给编辑器内部滚动 */
+.rich-text-mn {
   width: 100%;
-  height: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 </style>
